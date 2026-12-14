@@ -1,0 +1,182 @@
+import { execFileSync } from "node:child_process";
+
+import type {
+  GitHubCheckRun,
+  GitHubComment,
+  GitHubFileChange,
+  GitHubIssueSummary,
+  GitHubPullRequest,
+  GitHubReview,
+  RepoRef,
+} from "./types.js";
+
+const GITHUB_API = "https://api.github.com";
+
+let cachedToken: string | null | undefined;
+
+export function parseRepoString(input: string): RepoRef {
+  const trimmed = input.trim().replace(/^https?:\/\/github\.com\//i, "").replace(/\.git$/i, "");
+  const parts = trimmed.split("/").filter(Boolean);
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    throw new Error(`Invalid repository format "${input}". Expected "owner/repo".`);
+  }
+  return { owner: parts[0], repo: parts[1] };
+}
+
+export function detectRepoFromGit(cwd = process.cwd()): RepoRef | null {
+  try {
+    const remote = execFileSync("git", ["remote", "get-url", "origin"], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+
+    const httpsMatch = /github\.com[/:]([^/]+)\/([^/]+?)(?:\.git)?$/i.exec(remote);
+    if (httpsMatch?.[1] && httpsMatch[2]) {
+      return { owner: httpsMatch[1], repo: httpsMatch[2] };
+    }
+  } catch {
+    // Not inside a git repo or no origin remote
+  }
+  return null;
+}
+
+export function resolveRepo(explicitRepo?: string): RepoRef {
+  if (explicitRepo) return parseRepoString(explicitRepo);
+  const envRepo = process.env.PR_LENS_REPO;
+  if (envRepo) return parseRepoString(envRepo);
+  const detected = detectRepoFromGit();
+  if (detected) return detected;
+  throw new Error(
+    "Repository not specified and could not be detected from git remote. Pass repo='owner/name' or set PR_LENS_REPO.",
+  );
+}
+
+export function resolveGitHubToken(): string | null {
+  if (cachedToken !== undefined) return cachedToken;
+
+  const envToken = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+  if (envToken?.trim()) {
+    cachedToken = envToken.trim();
+    return cachedToken;
+  }
+
+  try {
+    const cliToken = execFileSync("gh", ["auth", "token"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (cliToken) {
+      cachedToken = cliToken;
+      return cachedToken;
+    }
+  } catch {
+    // gh CLI not installed or not authenticated
+  }
+
+  cachedToken = null;
+  return null;
+}
+
+export async function githubGet<T>(path: string): Promise<T> {
+  const token = resolveGitHubToken();
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "pr-lens-mcp/0.1.0",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const response = await fetch(`${GITHUB_API}${path}`, { headers });
+
+  if (!response.ok) {
+    const remaining = response.headers.get("x-ratelimit-remaining");
+    const reset = response.headers.get("x-ratelimit-reset");
+    if (response.status === 403 && remaining === "0") {
+      const resetTime = reset ? new Date(Number(reset) * 1000).toISOString() : "soon";
+      throw new Error(
+        `GitHub API rate limit exceeded (resets at ${resetTime}). Set GITHUB_TOKEN or authenticate via "gh auth login".`,
+      );
+    }
+    if (response.status === 401) {
+      throw new Error("GitHub authentication failed (401). Check GITHUB_TOKEN or run 'gh auth login'.");
+    }
+    if (response.status === 404) {
+      throw new Error(`GitHub resource not found (404): ${path}. Check repository name or token permissions.`);
+    }
+    const bodyText = await response.text().catch(() => "");
+    throw new Error(`GitHub API error ${response.status} on ${path}: ${bodyText.slice(0, 200)}`);
+  }
+
+  return (await response.json()) as T;
+}
+
+export async function getViewerLogin(): Promise<string | null> {
+  const token = resolveGitHubToken();
+  if (!token) return null;
+  try {
+    const user = await githubGet<{ login: string }>("/user");
+    return user.login;
+  } catch {
+    return null;
+  }
+}
+
+export async function listIssuesAndPrs(
+  ref: RepoRef,
+  options: { state: "open" | "closed" | "all"; label?: string; limit: number },
+): Promise<GitHubIssueSummary[]> {
+  const params = new URLSearchParams({
+    state: options.state,
+    per_page: String(Math.min(100, Math.max(1, options.limit))),
+    sort: "updated",
+    direction: "desc",
+  });
+  if (options.label) params.set("labels", options.label);
+  return githubGet<GitHubIssueSummary[]>(`/repos/${ref.owner}/${ref.repo}/issues?${params.toString()}`);
+}
+
+export async function getPullRequestData(ref: RepoRef, prNumber: number): Promise<{
+  pr: GitHubPullRequest;
+  files: GitHubFileChange[];
+  reviews: GitHubReview[];
+  issueComments: GitHubComment[];
+  reviewComments: GitHubComment[];
+  checks: GitHubCheckRun[];
+}> {
+  const base = `/repos/${ref.owner}/${ref.repo}`;
+  const pr = await githubGet<GitHubPullRequest>(`${base}/pulls/${prNumber}`);
+
+  const [files, reviews, issueComments, reviewComments, checkSuites] = await Promise.all([
+    githubGet<GitHubFileChange[]>(`${base}/pulls/${prNumber}/files?per_page=100`),
+    githubGet<GitHubReview[]>(`${base}/pulls/${prNumber}/reviews?per_page=100`),
+    githubGet<GitHubComment[]>(`${base}/issues/${prNumber}/comments?per_page=100`),
+    githubGet<GitHubComment[]>(`${base}/pulls/${prNumber}/comments?per_page=100`),
+    githubGet<{ check_runs?: GitHubCheckRun[] }>(`${base}/commits/${pr.head.sha}/check-runs?per_page=100`).catch(
+      () => ({ check_runs: [] }),
+    ),
+  ]);
+
+  return {
+    pr,
+    files,
+    reviews,
+    issueComments,
+    reviewComments,
+    checks: checkSuites.check_runs ?? [],
+  };
+}
+
+export async function getIssueData(ref: RepoRef, issueNumber: number): Promise<{
+  issue: GitHubIssueSummary;
+  comments: GitHubComment[];
+}> {
+  const base = `/repos/${ref.owner}/${ref.repo}`;
+  const [issue, comments] = await Promise.all([
+    githubGet<GitHubIssueSummary>(`${base}/issues/${issueNumber}`),
+    githubGet<GitHubComment[]>(`${base}/issues/${issueNumber}/comments?per_page=100`),
+  ]);
+  return { issue, comments };
+}
