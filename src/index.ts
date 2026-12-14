@@ -3,9 +3,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
-import { formatIssueBrief, formatPrBrief, formatWorkList } from "./format.js";
+import { formatFailedChecks, formatIssueBrief, formatPrBrief, formatWorkList } from "./format.js";
 import {
   detectRepoFromGit,
+  getFailedPrChecks,
   getIssueData,
   getPullRequestData,
   getViewerLogin,
@@ -26,8 +27,12 @@ async function runCliCheck(): Promise<void> {
   const login = await getViewerLogin();
   const repo = detectRepoFromGit();
   console.log("pr-lens-mcp diagnostics:");
-  console.log(`  Auth: ${token ? (login ? `OK (@${login})` : "token present (could not resolve /user)") : "unauthenticated (public repos only, 60 req/hr)"}`);
-  console.log(`  Auto-detected repo: ${repo ? `${repo.owner}/${repo.repo}` : "none (pass repo='owner/name' in tool calls)"}`);
+  console.log(
+    `  Auth: ${token ? (login ? `OK (@${login})` : "token present (could not resolve /user)") : "unauthenticated (public repos only, 60 req/hr)"}`,
+  );
+  console.log(
+    `  Auto-detected repo: ${repo ? `${repo.owner}/${repo.repo}` : "none (pass repo='owner/name' in tool calls)"}`,
+  );
 }
 
 if (process.argv.includes("--check")) {
@@ -40,7 +45,7 @@ if (process.argv.includes("--check")) {
 } else {
   const server = new McpServer({
     name: "pr-lens-mcp",
-    version: "0.1.0",
+    version: "0.2.0",
   });
 
   const READ_ONLY_ANNOTATIONS = {
@@ -81,7 +86,7 @@ if (process.argv.includes("--check")) {
     {
       title: "Get token-budgeted PR review brief",
       description:
-        "Fetch a structured Markdown review briefing for a GitHub Pull Request: metadata, CI check failures, review decisions, changed file stats, noise-filtered diff within a character budget (skipping lockfiles/build outputs/snapshots), and paginated comments.",
+        "Fetch a structured Markdown review briefing for a GitHub Pull Request: metadata, CI check failures, review decisions, changed file stats, noise-filtered diff within a character budget (skipping lockfiles/build outputs/snapshots), and review threads (with optional only_unresolved filter).",
       inputSchema: {
         number: z.number().int().positive().describe("Pull request number"),
         repo: z.string().optional().describe("Repository as 'owner/repo' (optional inside a git repo)"),
@@ -92,12 +97,16 @@ if (process.argv.includes("--check")) {
           .max(60000)
           .default(12000)
           .describe("Maximum characters of diff hunks to include (default 12000; 0 skips diffs)"),
-        comments_limit: z.number().int().min(0).max(50).default(15).describe("Comments per page (0 skips comments)"),
-        comments_offset: z.number().int().min(0).default(0).describe("Comment pagination offset"),
+        only_unresolved: z
+          .boolean()
+          .default(false)
+          .describe("When true, show only unresolved inline review threads (requires GitHub token)"),
+        comments_limit: z.number().int().min(0).max(50).default(15).describe("Threads/comments per page (0 skips)"),
+        comments_offset: z.number().int().min(0).default(0).describe("Pagination offset"),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ number, repo, max_diff_chars, comments_limit, comments_offset }) => {
+    async ({ number, repo, max_diff_chars, only_unresolved, comments_limit, comments_offset }) => {
       try {
         const ref = resolveRepo(repo);
         const data = await getPullRequestData(ref, number);
@@ -107,8 +116,57 @@ if (process.argv.includes("--check")) {
           maxDiffChars: max_diff_chars,
           commentsLimit: comments_limit,
           commentsOffset: comments_offset,
+          onlyUnresolved: only_unresolved,
         });
         return { content: [{ type: "text", text }] };
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "pr_lens_get_failed_checks",
+    {
+      title: "Get failing CI job logs for a PR",
+      description:
+        "Inspect failed GitHub Actions jobs and external CI checks for the latest commit of a Pull Request. Strips ANSI/timestamps and extracts concise, token-budgeted error log excerpts for failing steps.",
+      inputSchema: {
+        number: z.number().int().positive().describe("Pull request number"),
+        repo: z.string().optional().describe("Repository as 'owner/repo' (optional inside a git repo)"),
+        max_lines_per_job: z
+          .number()
+          .int()
+          .min(10)
+          .max(400)
+          .default(120)
+          .describe("Maximum cleaned log lines per failed job (default 120)"),
+        max_chars_per_job: z
+          .number()
+          .int()
+          .min(500)
+          .max(25000)
+          .default(8000)
+          .describe("Maximum characters per failed job excerpt (default 8000)"),
+        max_jobs: z
+          .number()
+          .int()
+          .min(1)
+          .max(10)
+          .default(3)
+          .describe("Maximum failed Actions jobs to fetch logs for (default 3)"),
+      },
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    async ({ number, repo, max_lines_per_job, max_chars_per_job, max_jobs }) => {
+      try {
+        const ref = resolveRepo(repo);
+        const result = await getFailedPrChecks(ref, number, {
+          maxLinesPerJob: max_lines_per_job,
+          maxCharsPerJob: max_chars_per_job,
+          maxJobs: max_jobs,
+        });
+        return { content: [{ type: "text", text: formatFailedChecks({ ref, ...result }) }] };
       } catch (error) {
         return errorResult(error);
       }
@@ -139,7 +197,9 @@ if (process.argv.includes("--check")) {
         const text = [
           `# \`${match.filename}\` (PR #${number}, ${match.status}, +${match.additions}/-${match.deletions})`,
           "",
-          match.patch ? `\`\`\`diff\n${match.patch}\n\`\`\`` : "_GitHub did not return a text patch (binary or oversized file)._",
+          match.patch
+            ? `\`\`\`diff\n${match.patch}\n\`\`\``
+            : "_GitHub did not return a text patch (binary or oversized file)._",
         ].join("\n");
         return { content: [{ type: "text", text }] };
       } catch (error) {

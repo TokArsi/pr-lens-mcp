@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatPrBrief, formatWorkList, paginate } from "../src/format.js";
+import { formatFailedChecks, formatPrBrief, formatWorkList, paginate } from "../src/format.js";
 import { parseRepoString } from "../src/github.js";
 import type { GitHubIssueSummary, GitHubPullRequest } from "../src/types.js";
 
@@ -119,5 +119,97 @@ describe("formatPrBrief", () => {
     expect(md).toContain("Skipped 1 generated/lock/binary file(s): `pnpm-lock.yaml`");
     expect(md).toContain("export const ttl = 300;");
     expect(md).toContain("comments_offset=1");
+  });
+
+  it("filters to unresolved review threads when GraphQL threads are provided", () => {
+    const md = formatPrBrief({
+      ref: { owner: "acme", repo: "web" },
+      pr,
+      files: [],
+      reviews: [],
+      issueComments: [{ id: 1, user: { login: "bot" }, body: "Deploy preview ready", created_at: "2026-12-10T12:00:00Z" }],
+      reviewComments: [],
+      reviewThreads: [
+        {
+          id: "t1",
+          isResolved: true,
+          isOutdated: true,
+          path: "src/old.ts",
+          line: 10,
+          comments: [{ author: "lead", body: "Rename variable", createdAt: "2026-12-10T10:00:00Z" }],
+        },
+        {
+          id: "t2",
+          isResolved: false,
+          isOutdated: false,
+          path: "src/cache.ts",
+          line: 42,
+          comments: [{ author: "lead", body: "Add cache-control header", createdAt: "2026-12-10T11:00:00Z" }],
+        },
+      ],
+      checks: [],
+      maxDiffChars: 2000,
+      commentsLimit: 10,
+      commentsOffset: 0,
+      onlyUnresolved: true,
+    });
+
+    expect(md).toContain("1 unresolved, 1 resolved");
+    expect(md).toContain("[UNRESOLVED] `src/cache.ts:42`");
+    expect(md).toContain("Add cache-control header");
+    expect(md).not.toContain("Rename variable");
+    expect(md).toContain("Hid 1 resolved thread(s)");
+  });
+});
+
+describe("formatFailedChecks", () => {
+  const pr: GitHubPullRequest = {
+    number: 99,
+    title: "Refactor auth middleware",
+    state: "open",
+    draft: false,
+    merged: false,
+    html_url: "https://github.com/acme/web/pull/99",
+    user: { login: "arsen" },
+    body: null,
+    head: { ref: "fix/auth", sha: "deadbeef123456" },
+    base: { ref: "main" },
+    additions: 10,
+    deletions: 4,
+    changed_files: 1,
+    labels: [],
+    requested_reviewers: [],
+    created_at: "2026-12-10T10:00:00Z",
+    updated_at: "2026-12-11T10:00:00Z",
+  };
+
+  it("renders failed Actions job logs and external check links", () => {
+    const md = formatFailedChecks({
+      ref: { owner: "acme", repo: "web" },
+      pr,
+      failedActionJobs: [
+        {
+          workflowName: "CI",
+          jobName: "verify (22)",
+          conclusion: "failure",
+          htmlUrl: "https://github.com/acme/web/actions/runs/1/job/2",
+          failedSteps: ["4. Run tests (failure)"],
+          logExcerpt: "FAIL tests/auth.test.ts\nAssertionError: 401 !== 200",
+        },
+      ],
+      otherFailedChecks: [
+        {
+          name: "Vercel Preview",
+          status: "completed",
+          conclusion: "failure",
+          details_url: "https://vercel.com/acme/deployments/123",
+        },
+      ],
+    });
+
+    expect(md).toContain("## CI / verify (22) (failure)");
+    expect(md).toContain("4. Run tests (failure)");
+    expect(md).toContain("AssertionError: 401 !== 200");
+    expect(md).toContain("**Vercel Preview** (failure)");
   });
 });

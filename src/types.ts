@@ -75,7 +75,57 @@ export interface GitHubReview {
 }
 
 export interface GitHubCheckRun {
+  id?: number;
   name: string;
   status: string;
   conclusion: string | null;
+  html_url?: string;
+  details_url?: string;
+}
+
+export interface ReviewThreadComment {
+  author: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface ReviewThread {
+  id: string;
+  isResolved: boolean;
+  isOutdated: boolean;
+  path: string;
+  line: number | null;
+  comments: ReviewThreadComment[];
+}
+
+export interface GitHubWorkflowRun {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  html_url: string;
+}
+
+export interface GitHubWorkflowJob {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  html_url: string;
+  steps?: Array<{
+    name: string;
+    status: string;
+    conclusion: string | null;
+    number: number;
+  }>;
+}
+
+export interface FailedJobLogEntry {
+  workflowName: string;
+  jobName: string;
+  conclusion: string;
+  htmlUrl: string;
+  failedSteps: string[];
+  logExcerpt: string | null;
+  logError?: string;
 }

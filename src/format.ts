@@ -1,5 +1,6 @@
 import { selectDiffWithinBudget } from "./diff.js";
 import type {
+  FailedJobLogEntry,
   GitHubCheckRun,
   GitHubComment,
   GitHubFileChange,
@@ -7,6 +8,7 @@ import type {
   GitHubPullRequest,
   GitHubReview,
   RepoRef,
+  ReviewThread,
 } from "./types.js";
 
 function shortDate(iso: string): string {
@@ -71,13 +73,27 @@ export function formatPrBrief(params: {
   reviews: readonly GitHubReview[];
   issueComments: readonly GitHubComment[];
   reviewComments: readonly GitHubComment[];
+  reviewThreads?: readonly ReviewThread[] | null;
   checks: readonly GitHubCheckRun[];
   maxDiffChars: number;
   commentsLimit: number;
   commentsOffset: number;
+  onlyUnresolved?: boolean;
 }): string {
-  const { ref, pr, files, reviews, issueComments, reviewComments, checks, maxDiffChars, commentsLimit, commentsOffset } =
-    params;
+  const {
+    ref,
+    pr,
+    files,
+    reviews,
+    issueComments,
+    reviewComments,
+    reviewThreads = null,
+    checks,
+    maxDiffChars,
+    commentsLimit,
+    commentsOffset,
+    onlyUnresolved = false,
+  } = params;
 
   const statusTag = pr.merged ? "merged" : pr.draft ? "draft" : pr.state;
   const lines: string[] = [
@@ -99,11 +115,12 @@ export function formatPrBrief(params: {
     const failed = checks.filter((c) => c.conclusion && !["success", "neutral", "skipped"].includes(c.conclusion));
     const pending = checks.filter((c) => c.status !== "completed");
     const passed = checks.length - failed.length - pending.length;
-    lines.push(
-      `- **CI Checks:** ${passed} passed, ${failed.length} failed, ${pending.length} pending`,
-    );
+    lines.push(`- **CI Checks:** ${passed} passed, ${failed.length} failed, ${pending.length} pending`);
     for (const f of failed) {
       lines.push(`  - FAILED: ${f.name} (${f.conclusion})`);
+    }
+    if (failed.length > 0) {
+      lines.push("  - _Tip: call `pr_lens_get_failed_checks` to inspect the failing CI job logs._");
     }
   }
 
@@ -117,6 +134,13 @@ export function formatPrBrief(params: {
   if (latestReviews.size > 0) {
     const summary = [...latestReviews.entries()].map(([u, s]) => `@${u}: ${s}`).join(", ");
     lines.push(`- **Reviews:** ${summary}`);
+  }
+
+  // Unresolved review thread count when GraphQL data is present
+  if (reviewThreads !== null) {
+    const unresolvedCount = reviewThreads.filter((t) => !t.isResolved).length;
+    const resolvedCount = reviewThreads.length - unresolvedCount;
+    lines.push(`- **Review Threads:** ${unresolvedCount} unresolved, ${resolvedCount} resolved`);
   }
 
   lines.push("", "## Description", "", pr.body?.trim() || "_No description provided._");
@@ -146,18 +170,111 @@ export function formatPrBrief(params: {
     lines.push("", `### \`${entry.file.filename}\``, "```diff", entry.patch, "```");
   }
 
-  // Merged chronological comments with pagination
-  const allComments = [...issueComments, ...reviewComments].sort((a, b) =>
-    a.created_at.localeCompare(b.created_at),
-  );
-  const page = paginate(allComments, commentsOffset, commentsLimit);
-  lines.push("", `## Comments (showing ${page.slice.length} of ${page.total}, offset ${commentsOffset})`);
-  for (const c of page.slice) {
-    const loc = c.path ? ` on \`${c.path}${c.line ? `:${c.line}` : ""}\`` : "";
-    lines.push("", `**@${c.user?.login ?? "unknown"}** (${shortDate(c.created_at)})${loc}:`, c.body.trim());
+  // Review threads (GraphQL) or fallback REST comments
+  if (reviewThreads !== null) {
+    const visibleThreads = onlyUnresolved ? reviewThreads.filter((t) => !t.isResolved) : reviewThreads;
+    const hiddenResolved = reviewThreads.length - visibleThreads.length;
+    const threadPage = paginate(visibleThreads, commentsOffset, commentsLimit);
+
+    const headerSuffix = onlyUnresolved ? " [unresolved only]" : "";
+    lines.push(
+      "",
+      `## Review Threads${headerSuffix} (showing ${threadPage.slice.length} of ${threadPage.total}, offset ${commentsOffset})`,
+    );
+    if (hiddenResolved > 0) {
+      lines.push(`_Hid ${hiddenResolved} resolved thread(s). Pass only_unresolved=false to include them._`);
+    }
+    if (threadPage.slice.length === 0) {
+      lines.push("", onlyUnresolved ? "_No unresolved review threads._" : "_No inline review threads._");
+    }
+    for (const thread of threadPage.slice) {
+      const stateBadge = thread.isResolved ? "[RESOLVED]" : "[UNRESOLVED]";
+      const outdatedBadge = thread.isOutdated ? " (outdated)" : "";
+      const loc = `${thread.path}${thread.line ? `:${thread.line}` : ""}`;
+      lines.push("", `### ${stateBadge} \`${loc}\`${outdatedBadge}`);
+      for (const c of thread.comments) {
+        lines.push(`- **@${c.author}** (${shortDate(c.createdAt)}): ${c.body.trim()}`);
+      }
+    }
+    if (threadPage.nextOffset !== null) {
+      lines.push("", `_More review threads available: re-run with comments_offset=${threadPage.nextOffset}._`);
+    }
+
+    // General PR conversation comments (shown unless onlyUnresolved hides non-thread chatter? Keep concise!)
+    if (!onlyUnresolved && issueComments.length > 0) {
+      const convPage = paginate(issueComments, 0, commentsLimit);
+      lines.push("", `## General Comments (${convPage.slice.length} of ${convPage.total})`);
+      for (const c of convPage.slice) {
+        lines.push("", `**@${c.user?.login ?? "unknown"}** (${shortDate(c.created_at)}):`, c.body.trim());
+      }
+    }
+  } else {
+    // Fallback when unauthenticated / GraphQL unavailable
+    const allComments = [...issueComments, ...reviewComments].sort((a, b) =>
+      a.created_at.localeCompare(b.created_at),
+    );
+    const page = paginate(allComments, commentsOffset, commentsLimit);
+    lines.push("", `## Comments (showing ${page.slice.length} of ${page.total}, offset ${commentsOffset})`);
+    if (onlyUnresolved) {
+      lines.push(
+        "_Note: `only_unresolved` requires GitHub GraphQL authentication (set GITHUB_TOKEN or run `gh auth login`). Showing all comments instead._",
+      );
+    }
+    for (const c of page.slice) {
+      const loc = c.path ? ` on \`${c.path}${c.line ? `:${c.line}` : ""}\`` : "";
+      lines.push("", `**@${c.user?.login ?? "unknown"}** (${shortDate(c.created_at)})${loc}:`, c.body.trim());
+    }
+    if (page.nextOffset !== null) {
+      lines.push("", `_More comments available: re-run with comments_offset=${page.nextOffset}._`);
+    }
   }
-  if (page.nextOffset !== null) {
-    lines.push("", `_More comments available: re-run with comments_offset=${page.nextOffset}._`);
+
+  return lines.join("\n");
+}
+
+export function formatFailedChecks(params: {
+  ref: RepoRef;
+  pr: GitHubPullRequest;
+  failedActionJobs: readonly FailedJobLogEntry[];
+  otherFailedChecks: readonly GitHubCheckRun[];
+}): string {
+  const { ref, pr, failedActionJobs, otherFailedChecks } = params;
+  const totalFailed = failedActionJobs.length + otherFailedChecks.length;
+
+  const lines: string[] = [
+    `# Failed CI Checks — PR #${pr.number}: ${pr.title}`,
+    "",
+    `- **Repo:** ${ref.owner}/${ref.repo} | **Head SHA:** \`${pr.head.sha.slice(0, 7)}\``,
+    `- **Failed GitHub Actions Jobs:** ${failedActionJobs.length} | **Other Failed Checks:** ${otherFailedChecks.length}`,
+  ];
+
+  if (totalFailed === 0) {
+    lines.push("", "No failed CI checks found for the latest commit on this PR.");
+    return lines.join("\n");
+  }
+
+  for (const job of failedActionJobs) {
+    lines.push(
+      "",
+      `## ${job.workflowName} / ${job.jobName} (${job.conclusion})`,
+      `- **URL:** ${job.htmlUrl}`,
+    );
+    if (job.failedSteps.length > 0) {
+      lines.push(`- **Failed Step(s):** ${job.failedSteps.join(", ")}`);
+    }
+    if (job.logExcerpt) {
+      lines.push("", "```text", job.logExcerpt, "```");
+    } else if (job.logError) {
+      lines.push("", `_Could not fetch job logs: ${job.logError}_`);
+    }
+  }
+
+  if (otherFailedChecks.length > 0) {
+    lines.push("", "## External / Non-Actions Failed Checks");
+    for (const check of otherFailedChecks) {
+      const url = check.details_url || check.html_url || "";
+      lines.push(`- **${check.name}** (${check.conclusion})${url ? ` — ${url}` : ""}`);
+    }
   }
 
   return lines.join("\n");
