@@ -1,18 +1,18 @@
 import { selectDiffWithinBudget } from "./diff.js";
 import type {
-  FailedJobLogEntry,
-  GitHubCheckRun,
-  GitHubComment,
-  GitHubFileChange,
-  GitHubIssueSummary,
-  GitHubPullRequest,
-  GitHubReview,
-  RepoRef,
-  ReviewThread,
+  ChangeRequestDetail,
+  FailedChecksResult,
+  IssueDetail,
+  TargetRef,
+  WorkItemSummary,
 } from "./types.js";
 
 function shortDate(iso: string): string {
   return iso.slice(0, 10);
+}
+
+function crLabel(ref: TargetRef, number: number): string {
+  return ref.provider === "gitlab" ? `MR !${number}` : `PR #${number}`;
 }
 
 export function paginate<T>(
@@ -27,94 +27,68 @@ export function paginate<T>(
   return { slice, nextOffset, total: items.length };
 }
 
-export function formatWorkList(
-  ref: RepoRef,
-  items: readonly GitHubIssueSummary[],
-  kind: "all" | "pr" | "issue",
-): string {
-  const filtered = items.filter((item) => {
-    const isPr = Boolean(item.pull_request);
-    if (kind === "pr") return isPr;
-    if (kind === "issue") return !isPr;
-    return true;
-  });
-
-  const lines: string[] = [`# ${ref.owner}/${ref.repo} (${filtered.length} items)`];
-  if (filtered.length === 0) {
-    lines.push("", "No matching issues or pull requests found.");
+export function formatWorkList(ref: TargetRef, items: readonly WorkItemSummary[]): string {
+  const hostDisplay = ref.host.replace(/^https?:\/\//, "");
+  const lines: string[] = [`# ${hostDisplay}/${ref.projectPath} (${items.length} items)`];
+  if (items.length === 0) {
+    lines.push("", "No matching issues or pull/merge requests found.");
     return lines.join("\n");
   }
 
-  const prs = filtered.filter((i) => Boolean(i.pull_request));
-  const issues = filtered.filter((i) => !i.pull_request);
+  const crs = items.filter((i) => i.kind === "pr");
+  const issues = items.filter((i) => i.kind === "issue");
+  const crTitle = ref.provider === "gitlab" ? "Merge Requests" : "Pull Requests";
+  const crPrefix = ref.provider === "gitlab" ? "!" : "#";
 
-  const renderSection = (title: string, list: GitHubIssueSummary[]) => {
+  const renderSection = (title: string, prefix: string, list: WorkItemSummary[]) => {
     if (list.length === 0) return;
     lines.push("", `## ${title} (${list.length})`);
     for (const item of list) {
-      const labels = item.labels.length ? ` [${item.labels.map((l) => l.name).join(", ")}]` : "";
-      const author = item.user?.login ?? "unknown";
+      const labels = item.labels.length ? ` [${item.labels.join(", ")}]` : "";
       const draftTag = item.draft ? " (draft)" : "";
       lines.push(
-        `- **#${item.number}** ${item.title}${draftTag}${labels} — @${author}, updated ${shortDate(item.updated_at)}, ${item.comments} comments`,
+        `- **${prefix}${item.number}** ${item.title}${draftTag}${labels} — @${item.author}, updated ${shortDate(item.updatedAt)}, ${item.commentsCount} comments`,
       );
     }
   };
 
-  renderSection("Pull Requests", prs);
-  renderSection("Issues", issues);
+  renderSection(crTitle, crPrefix, crs);
+  renderSection("Issues", "#", issues);
   return lines.join("\n");
 }
 
-export function formatPrBrief(params: {
-  ref: RepoRef;
-  pr: GitHubPullRequest;
-  files: readonly GitHubFileChange[];
-  reviews: readonly GitHubReview[];
-  issueComments: readonly GitHubComment[];
-  reviewComments: readonly GitHubComment[];
-  reviewThreads?: readonly ReviewThread[] | null;
-  checks: readonly GitHubCheckRun[];
+export function formatChangeRequestBrief(params: {
+  ref: TargetRef;
+  detail: ChangeRequestDetail;
   maxDiffChars: number;
   commentsLimit: number;
   commentsOffset: number;
   onlyUnresolved?: boolean;
 }): string {
-  const {
-    ref,
-    pr,
-    files,
-    reviews,
-    issueComments,
-    reviewComments,
-    reviewThreads = null,
-    checks,
-    maxDiffChars,
-    commentsLimit,
-    commentsOffset,
-    onlyUnresolved = false,
-  } = params;
+  const { ref, detail, maxDiffChars, commentsLimit, commentsOffset, onlyUnresolved = false } = params;
+  const statusTag = detail.merged ? "merged" : detail.draft ? "draft" : detail.state;
+  const hostDisplay = ref.host.replace(/^https?:\/\//, "");
 
-  const statusTag = pr.merged ? "merged" : pr.draft ? "draft" : pr.state;
   const lines: string[] = [
-    `# PR #${pr.number}: ${pr.title}`,
+    `# ${crLabel(ref, detail.number)}: ${detail.title}`,
     "",
-    `- **Repo:** ${ref.owner}/${ref.repo}`,
-    `- **State:** ${statusTag} | **Branch:** \`${pr.head.ref}\` -> \`${pr.base.ref}\``,
-    `- **Author:** @${pr.user?.login ?? "unknown"} | **Updated:** ${shortDate(pr.updated_at)}`,
-    `- **Scope:** ${pr.changed_files} files (+${pr.additions} / -${pr.deletions})`,
-    `- **URL:** ${pr.html_url}`,
+    `- **Project:** ${hostDisplay}/${ref.projectPath} (${ref.provider})`,
+    `- **State:** ${statusTag} | **Branch:** \`${detail.sourceBranch}\` -> \`${detail.targetBranch}\``,
+    `- **Author:** @${detail.author} | **Updated:** ${shortDate(detail.updatedAt)}`,
+    `- **Scope:** ${detail.changedFilesCount} files (+${detail.additions} / -${detail.deletions})`,
+    `- **URL:** ${detail.url}`,
   ];
 
-  if (pr.labels.length > 0) {
-    lines.push(`- **Labels:** ${pr.labels.map((l) => l.name).join(", ")}`);
+  if (detail.labels.length > 0) {
+    lines.push(`- **Labels:** ${detail.labels.join(", ")}`);
   }
 
-  // CI Checks summary
-  if (checks.length > 0) {
-    const failed = checks.filter((c) => c.conclusion && !["success", "neutral", "skipped"].includes(c.conclusion));
-    const pending = checks.filter((c) => c.status !== "completed");
-    const passed = checks.length - failed.length - pending.length;
+  if (detail.checks.length > 0) {
+    const failed = detail.checks.filter(
+      (c) => c.conclusion && !["success", "neutral", "skipped"].includes(c.conclusion),
+    );
+    const pending = detail.checks.filter((c) => c.status !== "completed");
+    const passed = detail.checks.length - failed.length - pending.length;
     lines.push(`- **CI Checks:** ${passed} passed, ${failed.length} failed, ${pending.length} pending`);
     for (const f of failed) {
       lines.push(`  - FAILED: ${f.name} (${f.conclusion})`);
@@ -124,35 +98,25 @@ export function formatPrBrief(params: {
     }
   }
 
-  // Latest review per reviewer
-  const latestReviews = new Map<string, string>();
-  for (const r of reviews) {
-    if (r.user?.login && r.state !== "COMMENTED") {
-      latestReviews.set(r.user.login, r.state);
-    }
-  }
-  if (latestReviews.size > 0) {
-    const summary = [...latestReviews.entries()].map(([u, s]) => `@${u}: ${s}`).join(", ");
+  if (detail.reviews.length > 0) {
+    const summary = detail.reviews.map((r) => `@${r.reviewer}: ${r.state}`).join(", ");
     lines.push(`- **Reviews:** ${summary}`);
   }
 
-  // Unresolved review thread count when GraphQL data is present
-  if (reviewThreads !== null) {
-    const unresolvedCount = reviewThreads.filter((t) => !t.isResolved).length;
-    const resolvedCount = reviewThreads.length - unresolvedCount;
+  if (detail.threads !== null) {
+    const unresolvedCount = detail.threads.filter((t) => !t.isResolved).length;
+    const resolvedCount = detail.threads.length - unresolvedCount;
     lines.push(`- **Review Threads:** ${unresolvedCount} unresolved, ${resolvedCount} resolved`);
   }
 
-  lines.push("", "## Description", "", pr.body?.trim() || "_No description provided._");
+  lines.push("", "## Description", "", detail.body?.trim() || "_No description provided._");
 
-  // Changed files table
-  lines.push("", `## Changed Files (${files.length})`);
-  for (const f of files) {
+  lines.push("", `## Changed Files (${detail.files.length})`);
+  for (const f of detail.files) {
     lines.push(`- \`${f.filename}\` (${f.status}, +${f.additions}/-${f.deletions})`);
   }
 
-  // Token-budgeted diff
-  const diffResult = selectDiffWithinBudget(files, maxDiffChars);
+  const diffResult = selectDiffWithinBudget(detail.files, maxDiffChars);
   lines.push("", `## Diff Summary (${diffResult.totalCharsUsed} / ${maxDiffChars} chars budget)`);
 
   if (diffResult.skippedNoise.length > 0) {
@@ -170,10 +134,9 @@ export function formatPrBrief(params: {
     lines.push("", `### \`${entry.file.filename}\``, "```diff", entry.patch, "```");
   }
 
-  // Review threads (GraphQL) or fallback REST comments
-  if (reviewThreads !== null) {
-    const visibleThreads = onlyUnresolved ? reviewThreads.filter((t) => !t.isResolved) : reviewThreads;
-    const hiddenResolved = reviewThreads.length - visibleThreads.length;
+  if (detail.threads !== null) {
+    const visibleThreads = onlyUnresolved ? detail.threads.filter((t) => !t.isResolved) : detail.threads;
+    const hiddenResolved = detail.threads.length - visibleThreads.length;
     const threadPage = paginate(visibleThreads, commentsOffset, commentsLimit);
 
     const headerSuffix = onlyUnresolved ? " [unresolved only]" : "";
@@ -200,29 +163,24 @@ export function formatPrBrief(params: {
       lines.push("", `_More review threads available: re-run with comments_offset=${threadPage.nextOffset}._`);
     }
 
-    // General PR conversation comments (shown unless onlyUnresolved hides non-thread chatter? Keep concise!)
-    if (!onlyUnresolved && issueComments.length > 0) {
-      const convPage = paginate(issueComments, 0, commentsLimit);
+    if (!onlyUnresolved && detail.generalComments.length > 0) {
+      const convPage = paginate(detail.generalComments, 0, commentsLimit);
       lines.push("", `## General Comments (${convPage.slice.length} of ${convPage.total})`);
       for (const c of convPage.slice) {
-        lines.push("", `**@${c.user?.login ?? "unknown"}** (${shortDate(c.created_at)}):`, c.body.trim());
+        lines.push("", `**@${c.author}** (${shortDate(c.createdAt)}):`, c.body.trim());
       }
     }
   } else {
-    // Fallback when unauthenticated / GraphQL unavailable
-    const allComments = [...issueComments, ...reviewComments].sort((a, b) =>
-      a.created_at.localeCompare(b.created_at),
-    );
-    const page = paginate(allComments, commentsOffset, commentsLimit);
+    const page = paginate(detail.generalComments, commentsOffset, commentsLimit);
     lines.push("", `## Comments (showing ${page.slice.length} of ${page.total}, offset ${commentsOffset})`);
     if (onlyUnresolved) {
       lines.push(
-        "_Note: `only_unresolved` requires GitHub GraphQL authentication (set GITHUB_TOKEN or run `gh auth login`). Showing all comments instead._",
+        "_Note: `only_unresolved` on GitHub requires authentication (set GITHUB_TOKEN or run `gh auth login`). Showing all comments instead._",
       );
     }
     for (const c of page.slice) {
       const loc = c.path ? ` on \`${c.path}${c.line ? `:${c.line}` : ""}\`` : "";
-      lines.push("", `**@${c.user?.login ?? "unknown"}** (${shortDate(c.created_at)})${loc}:`, c.body.trim());
+      lines.push("", `**@${c.author}** (${shortDate(c.createdAt)})${loc}:`, c.body.trim());
     }
     if (page.nextOffset !== null) {
       lines.push("", `_More comments available: re-run with comments_offset=${page.nextOffset}._`);
@@ -232,28 +190,25 @@ export function formatPrBrief(params: {
   return lines.join("\n");
 }
 
-export function formatFailedChecks(params: {
-  ref: RepoRef;
-  pr: GitHubPullRequest;
-  failedActionJobs: readonly FailedJobLogEntry[];
-  otherFailedChecks: readonly GitHubCheckRun[];
-}): string {
-  const { ref, pr, failedActionJobs, otherFailedChecks } = params;
-  const totalFailed = failedActionJobs.length + otherFailedChecks.length;
+export function formatFailedChecks(params: { ref: TargetRef; result: FailedChecksResult }): string {
+  const { ref, result } = params;
+  const totalFailed = result.failedJobs.length + result.otherFailedChecks.length;
+  const hostDisplay = ref.host.replace(/^https?:\/\//, "");
+  const ciEngine = ref.provider === "gitlab" ? "GitLab CI Jobs" : "GitHub Actions Jobs";
 
   const lines: string[] = [
-    `# Failed CI Checks — PR #${pr.number}: ${pr.title}`,
+    `# Failed CI Checks — ${crLabel(ref, result.number)}: ${result.title}`,
     "",
-    `- **Repo:** ${ref.owner}/${ref.repo} | **Head SHA:** \`${pr.head.sha.slice(0, 7)}\``,
-    `- **Failed GitHub Actions Jobs:** ${failedActionJobs.length} | **Other Failed Checks:** ${otherFailedChecks.length}`,
+    `- **Project:** ${hostDisplay}/${ref.projectPath} | **Head SHA:** \`${result.headSha.slice(0, 7)}\``,
+    `- **Failed ${ciEngine}:** ${result.failedJobs.length} | **Other Failed Checks:** ${result.otherFailedChecks.length}`,
   ];
 
   if (totalFailed === 0) {
-    lines.push("", "No failed CI checks found for the latest commit on this PR.");
+    lines.push("", "No failed CI checks found for the latest commit.");
     return lines.join("\n");
   }
 
-  for (const job of failedActionJobs) {
+  for (const job of result.failedJobs) {
     lines.push(
       "",
       `## ${job.workflowName} / ${job.jobName} (${job.conclusion})`,
@@ -269,11 +224,10 @@ export function formatFailedChecks(params: {
     }
   }
 
-  if (otherFailedChecks.length > 0) {
-    lines.push("", "## External / Non-Actions Failed Checks");
-    for (const check of otherFailedChecks) {
-      const url = check.details_url || check.html_url || "";
-      lines.push(`- **${check.name}** (${check.conclusion})${url ? ` — ${url}` : ""}`);
+  if (result.otherFailedChecks.length > 0) {
+    lines.push("", "## External Failed Checks");
+    for (const check of result.otherFailedChecks) {
+      lines.push(`- **${check.name}** (${check.conclusion})${check.url ? ` — ${check.url}` : ""}`);
     }
   }
 
@@ -281,33 +235,33 @@ export function formatFailedChecks(params: {
 }
 
 export function formatIssueBrief(params: {
-  ref: RepoRef;
-  issue: GitHubIssueSummary;
-  comments: readonly GitHubComment[];
+  ref: TargetRef;
+  issue: IssueDetail;
   commentsLimit: number;
   commentsOffset: number;
 }): string {
-  const { ref, issue, comments, commentsLimit, commentsOffset } = params;
+  const { ref, issue, commentsLimit, commentsOffset } = params;
+  const hostDisplay = ref.host.replace(/^https?:\/\//, "");
   const lines: string[] = [
     `# Issue #${issue.number}: ${issue.title}`,
     "",
-    `- **Repo:** ${ref.owner}/${ref.repo}`,
-    `- **State:** ${issue.state} | **Author:** @${issue.user?.login ?? "unknown"}`,
-    `- **Updated:** ${shortDate(issue.updated_at)} | **URL:** ${issue.html_url}`,
+    `- **Project:** ${hostDisplay}/${ref.projectPath} (${ref.provider})`,
+    `- **State:** ${issue.state} | **Author:** @${issue.author}`,
+    `- **Updated:** ${shortDate(issue.updatedAt)} | **URL:** ${issue.url}`,
   ];
   if (issue.labels.length > 0) {
-    lines.push(`- **Labels:** ${issue.labels.map((l) => l.name).join(", ")}`);
+    lines.push(`- **Labels:** ${issue.labels.join(", ")}`);
   }
   if (issue.assignees.length > 0) {
-    lines.push(`- **Assignees:** ${issue.assignees.map((a) => `@${a.login}`).join(", ")}`);
+    lines.push(`- **Assignees:** ${issue.assignees.map((a) => `@${a}`).join(", ")}`);
   }
 
   lines.push("", "## Description", "", issue.body?.trim() || "_No description provided._");
 
-  const page = paginate(comments, commentsOffset, commentsLimit);
+  const page = paginate(issue.comments, commentsOffset, commentsLimit);
   lines.push("", `## Comments (showing ${page.slice.length} of ${page.total}, offset ${commentsOffset})`);
   for (const c of page.slice) {
-    lines.push("", `**@${c.user?.login ?? "unknown"}** (${shortDate(c.created_at)}):`, c.body.trim());
+    lines.push("", `**@${c.author}** (${shortDate(c.createdAt)}):`, c.body.trim());
   }
   if (page.nextOffset !== null) {
     lines.push("", `_More comments available: re-run with comments_offset=${page.nextOffset}._`);

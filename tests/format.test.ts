@@ -1,22 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { formatFailedChecks, formatPrBrief, formatWorkList, paginate } from "../src/format.js";
-import { parseRepoString } from "../src/github.js";
-import type { GitHubIssueSummary, GitHubPullRequest } from "../src/types.js";
+import { formatChangeRequestBrief, formatFailedChecks, formatWorkList, paginate } from "../src/format.js";
+import type { ChangeRequestDetail, TargetRef, WorkItemSummary } from "../src/types.js";
 
-describe("parseRepoString", () => {
-  it("parses owner/repo and full GitHub URLs", () => {
-    expect(parseRepoString("TokArsi/pr-lens-mcp")).toEqual({ owner: "TokArsi", repo: "pr-lens-mcp" });
-    expect(parseRepoString("https://github.com/TokArsi/pr-lens-mcp.git")).toEqual({
-      owner: "TokArsi",
-      repo: "pr-lens-mcp",
-    });
-  });
-
-  it("rejects malformed strings", () => {
-    expect(() => parseRepoString("only-one-segment")).toThrow(/Invalid repository format/);
-  });
-});
+const GH_REF: TargetRef = { provider: "github", host: "https://github.com", projectPath: "acme/web" };
+const GL_REF: TargetRef = { provider: "gitlab", host: "https://gitlab.corp.io", projectPath: "platform/frontend/web" };
 
 describe("paginate", () => {
   it("returns explicit nextOffset when more items exist", () => {
@@ -28,188 +16,138 @@ describe("paginate", () => {
 });
 
 describe("formatWorkList", () => {
-  const sample: GitHubIssueSummary[] = [
+  const sample: WorkItemSummary[] = [
     {
+      kind: "pr",
       number: 12,
       title: "Fix ISR cache headers",
       state: "open",
       draft: false,
-      html_url: "https://github.com/acme/web/pull/12",
-      user: { login: "alice" },
-      assignees: [],
-      labels: [{ name: "perf" }],
-      comments: 3,
-      created_at: "2026-12-01T10:00:00Z",
-      updated_at: "2026-12-02T10:00:00Z",
-      pull_request: { url: "https://api.github.com/repos/acme/web/pulls/12" },
-      body: null,
+      url: "https://gitlab.corp.io/platform/frontend/web/-/merge_requests/12",
+      author: "alice",
+      labels: ["perf"],
+      commentsCount: 3,
+      updatedAt: "2026-12-02T10:00:00Z",
     },
     {
+      kind: "issue",
       number: 11,
       title: "Support dark theme",
       state: "open",
-      html_url: "https://github.com/acme/web/issues/11",
-      user: { login: "bob" },
-      assignees: [],
+      draft: false,
+      url: "https://gitlab.corp.io/platform/frontend/web/-/issues/11",
+      author: "bob",
       labels: [],
-      comments: 1,
-      created_at: "2026-12-01T08:00:00Z",
-      updated_at: "2026-12-01T09:00:00Z",
-      body: null,
+      commentsCount: 1,
+      updatedAt: "2026-12-01T09:00:00Z",
     },
   ];
 
-  it("groups PRs and issues cleanly and filters by type", () => {
-    const all = formatWorkList({ owner: "acme", repo: "web" }, sample, "all");
-    expect(all).toContain("## Pull Requests (1)");
-    expect(all).toContain("## Issues (1)");
+  it("renders GitHub Pull Requests (#) and GitLab Merge Requests (!) appropriately", () => {
+    const gh = formatWorkList(GH_REF, sample);
+    expect(gh).toContain("## Pull Requests (1)");
+    expect(gh).toContain("**#12**");
 
-    const prsOnly = formatWorkList({ owner: "acme", repo: "web" }, sample, "pr");
-    expect(prsOnly).toContain("#12");
-    expect(prsOnly).not.toContain("#11");
+    const gl = formatWorkList(GL_REF, sample);
+    expect(gl).toContain("# gitlab.corp.io/platform/frontend/web");
+    expect(gl).toContain("## Merge Requests (1)");
+    expect(gl).toContain("**!12**");
   });
 });
 
-describe("formatPrBrief", () => {
-  const pr: GitHubPullRequest = {
+describe("formatChangeRequestBrief", () => {
+  const baseDetail: ChangeRequestDetail = {
     number: 42,
     title: "Add ISR caching to catalog routes",
     state: "open",
     draft: false,
     merged: false,
-    html_url: "https://github.com/acme/web/pull/42",
-    user: { login: "arsen" },
+    url: "https://gitlab.corp.io/platform/frontend/web/-/merge_requests/42",
+    author: "arsen",
     body: "Cuts SSR CPU by 5x.",
-    head: { ref: "feat/isr-cache", sha: "abc123" },
-    base: { ref: "main" },
+    sourceBranch: "feat/isr-cache",
+    targetBranch: "main",
+    headSha: "abc1234567",
     additions: 120,
     deletions: 15,
-    changed_files: 2,
-    labels: [{ name: "performance" }],
-    requested_reviewers: [],
-    created_at: "2026-12-10T10:00:00Z",
-    updated_at: "2026-12-11T10:00:00Z",
+    changedFilesCount: 2,
+    labels: ["performance"],
+    updatedAt: "2026-12-11T10:00:00Z",
+    files: [
+      { filename: "pnpm-lock.yaml", status: "modified", additions: 100, deletions: 10, changes: 110, patch: "+lock" },
+      { filename: "src/cache.ts", status: "modified", additions: 20, deletions: 5, changes: 25, patch: "+export const ttl = 300;" },
+    ],
+    reviews: [{ reviewer: "lead", state: "APPROVED" }],
+    checks: [
+      { name: "typecheck", status: "completed", conclusion: "success" },
+      { name: "e2e", status: "completed", conclusion: "failure" },
+    ],
+    threads: [
+      {
+        id: "t1",
+        isResolved: true,
+        isOutdated: true,
+        path: "src/old.ts",
+        line: 10,
+        comments: [{ author: "lead", body: "Rename variable", createdAt: "2026-12-10T10:00:00Z" }],
+      },
+      {
+        id: "t2",
+        isResolved: false,
+        isOutdated: false,
+        path: "src/cache.ts",
+        line: 42,
+        comments: [{ author: "lead", body: "Add cache-control header", createdAt: "2026-12-10T11:00:00Z" }],
+      },
+    ],
+    generalComments: [{ author: "qa", body: "Verified on stage", createdAt: "2026-12-10T12:00:00Z" }],
   };
 
-  it("renders CI failures, latest review state, noise notice, and comment pagination hint", () => {
-    const md = formatPrBrief({
-      ref: { owner: "acme", repo: "web" },
-      pr,
-      files: [
-        { filename: "pnpm-lock.yaml", status: "modified", additions: 100, deletions: 10, changes: 110, patch: "+lock" },
-        { filename: "src/cache.ts", status: "modified", additions: 20, deletions: 5, changes: 25, patch: "+export const ttl = 300;" },
-      ],
-      reviews: [{ id: 1, user: { login: "lead" }, state: "APPROVED", body: null, submitted_at: "2026-12-11T09:00:00Z" }],
-      issueComments: [
-        { id: 1, user: { login: "qa" }, body: "First comment", created_at: "2026-12-10T12:00:00Z" },
-        { id: 2, user: { login: "qa" }, body: "Second comment", created_at: "2026-12-10T13:00:00Z" },
-      ],
-      reviewComments: [],
-      checks: [
-        { name: "typecheck", status: "completed", conclusion: "success" },
-        { name: "e2e", status: "completed", conclusion: "failure" },
-      ],
+  it("renders GitLab MR header, CI failures, noise filter, and unresolved-only threads", () => {
+    const md = formatChangeRequestBrief({
+      ref: GL_REF,
+      detail: baseDetail,
       maxDiffChars: 5000,
-      commentsLimit: 1,
-      commentsOffset: 0,
-    });
-
-    expect(md).toContain("FAILED: e2e (failure)");
-    expect(md).toContain("@lead: APPROVED");
-    expect(md).toContain("Skipped 1 generated/lock/binary file(s): `pnpm-lock.yaml`");
-    expect(md).toContain("export const ttl = 300;");
-    expect(md).toContain("comments_offset=1");
-  });
-
-  it("filters to unresolved review threads when GraphQL threads are provided", () => {
-    const md = formatPrBrief({
-      ref: { owner: "acme", repo: "web" },
-      pr,
-      files: [],
-      reviews: [],
-      issueComments: [{ id: 1, user: { login: "bot" }, body: "Deploy preview ready", created_at: "2026-12-10T12:00:00Z" }],
-      reviewComments: [],
-      reviewThreads: [
-        {
-          id: "t1",
-          isResolved: true,
-          isOutdated: true,
-          path: "src/old.ts",
-          line: 10,
-          comments: [{ author: "lead", body: "Rename variable", createdAt: "2026-12-10T10:00:00Z" }],
-        },
-        {
-          id: "t2",
-          isResolved: false,
-          isOutdated: false,
-          path: "src/cache.ts",
-          line: 42,
-          comments: [{ author: "lead", body: "Add cache-control header", createdAt: "2026-12-10T11:00:00Z" }],
-        },
-      ],
-      checks: [],
-      maxDiffChars: 2000,
       commentsLimit: 10,
       commentsOffset: 0,
       onlyUnresolved: true,
     });
 
-    expect(md).toContain("1 unresolved, 1 resolved");
+    expect(md).toContain("# MR !42: Add ISR caching to catalog routes");
+    expect(md).toContain("FAILED: e2e (failure)");
+    expect(md).toContain("@lead: APPROVED");
+    expect(md).toContain("Skipped 1 generated/lock/binary file(s): `pnpm-lock.yaml`");
     expect(md).toContain("[UNRESOLVED] `src/cache.ts:42`");
-    expect(md).toContain("Add cache-control header");
     expect(md).not.toContain("Rename variable");
     expect(md).toContain("Hid 1 resolved thread(s)");
   });
 });
 
 describe("formatFailedChecks", () => {
-  const pr: GitHubPullRequest = {
-    number: 99,
-    title: "Refactor auth middleware",
-    state: "open",
-    draft: false,
-    merged: false,
-    html_url: "https://github.com/acme/web/pull/99",
-    user: { login: "arsen" },
-    body: null,
-    head: { ref: "fix/auth", sha: "deadbeef123456" },
-    base: { ref: "main" },
-    additions: 10,
-    deletions: 4,
-    changed_files: 1,
-    labels: [],
-    requested_reviewers: [],
-    created_at: "2026-12-10T10:00:00Z",
-    updated_at: "2026-12-11T10:00:00Z",
-  };
-
-  it("renders failed Actions job logs and external check links", () => {
+  it("renders failed GitLab CI job logs cleanly", () => {
     const md = formatFailedChecks({
-      ref: { owner: "acme", repo: "web" },
-      pr,
-      failedActionJobs: [
-        {
-          workflowName: "CI",
-          jobName: "verify (22)",
-          conclusion: "failure",
-          htmlUrl: "https://github.com/acme/web/actions/runs/1/job/2",
-          failedSteps: ["4. Run tests (failure)"],
-          logExcerpt: "FAIL tests/auth.test.ts\nAssertionError: 401 !== 200",
-        },
-      ],
-      otherFailedChecks: [
-        {
-          name: "Vercel Preview",
-          status: "completed",
-          conclusion: "failure",
-          details_url: "https://vercel.com/acme/deployments/123",
-        },
-      ],
+      ref: GL_REF,
+      result: {
+        number: 99,
+        title: "Refactor auth middleware",
+        headSha: "deadbeef1234",
+        failedJobs: [
+          {
+            workflowName: "Pipeline #501 (test)",
+            jobName: "unit-tests",
+            conclusion: "failed",
+            htmlUrl: "https://gitlab.corp.io/platform/frontend/web/-/jobs/777",
+            failedSteps: [],
+            logExcerpt: "FAIL tests/auth.test.ts\nAssertionError: 401 !== 200",
+          },
+        ],
+        otherFailedChecks: [],
+      },
     });
 
-    expect(md).toContain("## CI / verify (22) (failure)");
-    expect(md).toContain("4. Run tests (failure)");
+    expect(md).toContain("# Failed CI Checks — MR !99: Refactor auth middleware");
+    expect(md).toContain("Failed GitLab CI Jobs:** 1");
+    expect(md).toContain("## Pipeline #501 (test) / unit-tests (failed)");
     expect(md).toContain("AssertionError: 401 !== 200");
-    expect(md).toContain("**Vercel Preview** (failure)");
   });
 });

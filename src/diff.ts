@@ -1,4 +1,4 @@
-import type { GitHubFileChange } from "./types.js";
+import type { FileDiff } from "./types.js";
 
 const NOISY_FILE_PATTERNS: readonly RegExp[] = [
   /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|Cargo\.lock|poetry\.lock|go\.sum)$/i,
@@ -12,9 +12,9 @@ export function isNoisyFile(filename: string): boolean {
 }
 
 export interface DiffBudgetResult {
-  included: Array<{ file: GitHubFileChange; patch: string; truncated: boolean }>;
-  skippedNoise: GitHubFileChange[];
-  skippedBudget: GitHubFileChange[];
+  included: Array<{ file: FileDiff; patch: string; truncated: boolean }>;
+  skippedNoise: FileDiff[];
+  skippedBudget: FileDiff[];
   totalCharsUsed: number;
 }
 
@@ -24,12 +24,12 @@ export interface DiffBudgetResult {
  * table but excluded from raw diff output so they do not waste agent context.
  */
 export function selectDiffWithinBudget(
-  files: readonly GitHubFileChange[],
+  files: readonly FileDiff[],
   maxDiffChars: number,
 ): DiffBudgetResult {
   const included: DiffBudgetResult["included"] = [];
-  const skippedNoise: GitHubFileChange[] = [];
-  const skippedBudget: GitHubFileChange[] = [];
+  const skippedNoise: FileDiff[] = [];
+  const skippedBudget: FileDiff[] = [];
   let remaining = Math.max(0, maxDiffChars);
   let totalCharsUsed = 0;
 

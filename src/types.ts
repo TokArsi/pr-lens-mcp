@@ -1,54 +1,14 @@
-export interface RepoRef {
-  owner: string;
-  repo: string;
+export type ForgeProvider = "github" | "gitlab";
+
+export interface TargetRef {
+  provider: ForgeProvider;
+  /** Base origin URL without trailing slash, e.g. "https://github.com" or "https://gitlab.company.com" */
+  host: string;
+  /** Repository or nested GitLab project path, e.g. "owner/repo" or "group/subgroup/project" */
+  projectPath: string;
 }
 
-export interface GitHubUser {
-  login: string;
-}
-
-export interface GitHubLabel {
-  name: string;
-}
-
-export interface GitHubIssueSummary {
-  number: number;
-  title: string;
-  state: "open" | "closed";
-  draft?: boolean;
-  html_url: string;
-  user: GitHubUser | null;
-  assignees: GitHubUser[];
-  labels: GitHubLabel[];
-  comments: number;
-  created_at: string;
-  updated_at: string;
-  pull_request?: { url: string };
-  body: string | null;
-}
-
-export interface GitHubPullRequest {
-  number: number;
-  title: string;
-  state: "open" | "closed";
-  draft: boolean;
-  merged: boolean;
-  mergeable_state?: string;
-  html_url: string;
-  user: GitHubUser | null;
-  body: string | null;
-  head: { ref: string; sha: string };
-  base: { ref: string };
-  additions: number;
-  deletions: number;
-  changed_files: number;
-  labels: GitHubLabel[];
-  requested_reviewers: GitHubUser[];
-  created_at: string;
-  updated_at: string;
-}
-
-export interface GitHubFileChange {
+export interface FileDiff {
   filename: string;
   status: string;
   additions: number;
@@ -57,67 +17,72 @@ export interface GitHubFileChange {
   patch?: string;
 }
 
-export interface GitHubComment {
-  id: number;
-  user: GitHubUser | null;
+export interface WorkItemSummary {
+  kind: "pr" | "issue";
+  number: number;
+  title: string;
+  state: string;
+  draft: boolean;
+  url: string;
+  author: string;
+  labels: string[];
+  commentsCount: number;
+  updatedAt: string;
+}
+
+export interface CheckSummary {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  url?: string;
+}
+
+export interface ReviewVerdict {
+  reviewer: string;
+  state: string;
+}
+
+export interface DiscussionComment {
+  author: string;
   body: string;
-  created_at: string;
+  createdAt: string;
   path?: string;
   line?: number | null;
 }
 
-export interface GitHubReview {
-  id: number;
-  user: GitHubUser | null;
-  state: string;
-  body: string | null;
-  submitted_at: string;
-}
-
-export interface GitHubCheckRun {
-  id?: number;
-  name: string;
-  status: string;
-  conclusion: string | null;
-  html_url?: string;
-  details_url?: string;
-}
-
-export interface ReviewThreadComment {
-  author: string;
-  body: string;
-  createdAt: string;
-}
-
-export interface ReviewThread {
+export interface DiscussionThread {
   id: string;
   isResolved: boolean;
   isOutdated: boolean;
   path: string;
   line: number | null;
-  comments: ReviewThreadComment[];
+  comments: DiscussionComment[];
 }
 
-export interface GitHubWorkflowRun {
-  id: number;
-  name: string;
-  status: string;
-  conclusion: string | null;
-  html_url: string;
-}
-
-export interface GitHubWorkflowJob {
-  id: number;
-  name: string;
-  status: string;
-  conclusion: string | null;
-  html_url: string;
-  steps?: Array<{
-    name: string;
-    status: string;
-    conclusion: string | null;
-    number: number;
-  }>;
+export interface ChangeRequestDetail {
+  number: number;
+  title: string;
+  state: string;
+  draft: boolean;
+  merged: boolean;
+  url: string;
+  author: string;
+  body: string | null;
+  sourceBranch: string;
+  targetBranch: string;
+  headSha: string;
+  additions: number;
+  deletions: number;
+  changedFilesCount: number;
+  labels: string[];
+  updatedAt: string;
+  files: FileDiff[];
+  reviews: ReviewVerdict[];
+  checks: CheckSummary[];
+  /** Structured inline threads with resolution state (null when unavailable, e.g. unauthenticated GitHub) */
+  threads: DiscussionThread[] | null;
+  /** General PR/MR comments or flat fallback comments */
+  generalComments: DiscussionComment[];
 }
 
 export interface FailedJobLogEntry {
@@ -128,4 +93,25 @@ export interface FailedJobLogEntry {
   failedSteps: string[];
   logExcerpt: string | null;
   logError?: string;
+}
+
+export interface FailedChecksResult {
+  number: number;
+  title: string;
+  headSha: string;
+  failedJobs: FailedJobLogEntry[];
+  otherFailedChecks: CheckSummary[];
+}
+
+export interface IssueDetail {
+  number: number;
+  title: string;
+  state: string;
+  url: string;
+  author: string;
+  assignees: string[];
+  labels: string[];
+  updatedAt: string;
+  body: string | null;
+  comments: DiscussionComment[];
 }

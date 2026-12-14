@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { isNoisyFile, selectDiffWithinBudget } from "../src/diff.js";
-import type { GitHubFileChange } from "../src/types.js";
+import type { FileDiff } from "../src/types.js";
 
 describe("isNoisyFile", () => {
   it("flags lockfiles, build outputs, snapshots, and binary assets", () => {
@@ -21,7 +21,7 @@ describe("isNoisyFile", () => {
 });
 
 describe("selectDiffWithinBudget", () => {
-  const mkFile = (filename: string, patch: string): GitHubFileChange => ({
+  const mkFile = (filename: string, patch: string): FileDiff => ({
     filename,
     status: "modified",
     additions: 5,

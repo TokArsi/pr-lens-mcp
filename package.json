@@ -1,7 +1,7 @@
 {
   "name": "pr-lens-mcp",
-  "version": "0.2.0",
-  "description": "Token-efficient, read-only GitHub PR & Issue MCP server for AI coding agents (Claude Code, Cursor, OMP)",
+  "version": "0.3.0",
+  "description": "Token-efficient, read-only GitHub & self-hosted GitLab PR/MR, Issue, and CI log MCP server for AI coding agents",
   "type": "module",
   "bin": {
     "pr-lens-mcp": "./dist/index.js"
@@ -22,7 +22,10 @@
     "mcp",
     "model-context-protocol",
     "github",
+    "gitlab",
+    "self-hosted-gitlab",
     "pull-request",
+    "merge-request",
     "code-review",
     "ai-agents",
     "claude-code",
